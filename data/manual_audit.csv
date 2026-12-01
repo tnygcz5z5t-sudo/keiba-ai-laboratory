@@ -2,10 +2,11 @@
 source_file,race_number,manual_audit_status,note
 2026-4tokyo2_race_ocr.txt,1,verified,OCR原文とCSV一致
 2026-4tokyo2_race_ocr.txt,2,verified,通過タイムからラップを算出・勝ちタイムと一致
+2026-4tokyo2_race_ocr.txt,3,verified,通過タイムからラップを算出・勝ちタイムと一致
 2026-4tokyo2_race_ocr.txt,5,verified,OCR原文とCSV一致
 2026-4tokyo2_race_ocr.txt,6,verified,OCR原文とCSV一致
 2026-4tokyo2_race_ocr.txt,7,verified,OCR原文とCSV一致
-2026-4tokyo2_race_ocr.txt,8,verified,芝・重、公式ラップと通過タイムを確認
+2026-4tokyo2_race_ocr.txt,8,verified,芝1800m・重・公式ラップと通過タイムを確認
 2026-4tokyo2_race_ocr.txt,9,verified,OCR原文とCSV一致
 2026-4tokyo2_race_ocr.txt,10,verified,OCR原文とCSV一致
 2026-4tokyo2_race_ocr.txt,11,verified,OCR原文とCSV一致
