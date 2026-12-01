@@ -15,56 +15,61 @@ def extract_laps(line):
 
 
 def time_to_seconds(value):
-    match = re.search(r"(\d+):(\d{2})\.(\d)", value)
+    match = re.search(r"(\d):(\d{2})\.(\d)", value)
     if not match:
         return None
+
     minutes, seconds, tenth = map(int, match.groups())
     return minutes * 60 + seconds + tenth / 10
 
 
-def find_nearest_time(lines, target_index, lap_total):
-    candidates = []
+def split_race_blocks(text):
+    pattern = r"--- PAGE (\d+) (LEFT|RIGHT) ---"
+    matches = list(re.finditer(pattern, text))
 
-    start = max(0, target_index - 35)
-    end = min(len(lines), target_index + 10)
+    blocks = []
 
-    for i in range(start, end):
-        for match in re.finditer(r"\b\d:\d{2}\.\d\b", lines[i]):
-            value = match.group()
-            seconds = time_to_seconds(value)
+    for i, match in enumerate(matches):
+        start = match.end()
+        end = matches[i + 1].start() if i + 1 < len(matches) else len(text)
 
-            if seconds is not None:
-                candidates.append({
-                    "time": value,
-                    "seconds": seconds,
-                    "line": i
-                })
+        page = int(match.group(1))
+        side = match.group(2)
 
-    if not candidates:
-        return None
+        race_number = (page - 1) * 2
+        if side == "LEFT":
+            race_number += 1
+        else:
+            race_number += 2
 
-    candidates.sort(
-        key=lambda x: (
-            abs(x["seconds"] - lap_total),
-            abs(x["line"] - target_index)
-        )
-    )
+        blocks.append({
+            "race_number": race_number,
+            "text": text[start:end]
+        })
 
-    return candidates[0]
+    return blocks
 
 
-def find_race_number(lines, target_index):
-    for i in range(target_index, max(-1, target_index - 60), -1):
-        match = re.search(r"第\s*(\d+)\s*競走", lines[i])
-        if match:
-            return int(match.group(1))
+def extract_winner_time(lines):
+    for line in lines:
+        if "レコード" in line or "本賞" in line or "発走" in line:
+            continue
+
+        if "|" not in line:
+            continue
+
+        matches = re.findall(r"(\d:\d{2}\.\d)", line)
+
+        if matches:
+            return matches[-1]
+
     return None
 
 
 def main():
     print("================================")
     print("JRAレース結果・ラップ照合")
-    print("VERSION: 2026-12-01-02")
+    print("VERSION: 2026-12-01-03")
     print("================================")
 
     files = sorted(INPUT_DIR.glob("*_ocr.txt"))
@@ -76,60 +81,64 @@ def main():
     results = []
 
     for file in files:
-        lines = file.read_text(
-            encoding="utf-8"
-        ).splitlines()
+        text = file.read_text(encoding="utf-8")
+        blocks = split_race_blocks(text)
 
-        for line_number, line in enumerate(lines):
-            if "ハロンタイム" not in line:
-                continue
+        for block in blocks:
+            lines = block["text"].splitlines()
 
-            lap_text = line.split("ハロンタイム", 1)[1]
-            laps = extract_laps(lap_text)
+            winner_time = extract_winner_time(lines)
+            winner_seconds = (
+                time_to_seconds(winner_time)
+                if winner_time else None
+            )
+
+            lap_line = next(
+                (line for line in lines if "ハロンタイム" in line),
+                None
+            )
+
+            laps = extract_laps(
+                lap_line.split("ハロンタイム", 1)[1]
+            ) if lap_line else []
+
+            lap_total = round(sum(laps), 1) if laps else ""
 
             if not laps:
-                continue
-
-            lap_total = round(sum(laps), 1)
-            winner = find_nearest_time(
-                lines, line_number, lap_total
-            )
-
-            race_number = find_race_number(
-                lines, line_number
-            )
-
-            if winner is None:
-                winner_time = ""
+                validation = "ラップ未取得"
                 difference = ""
-                validation = "勝ちタイム未検出"
+            elif winner_seconds is None:
+                validation = "勝ちタイム未取得"
+                difference = ""
             else:
-                winner_time = winner["time"]
                 difference = round(
-                    abs(winner["seconds"] - lap_total), 1
+                    abs(winner_seconds - lap_total), 1
                 )
-
-                if difference <= 0.1:
-                    validation = "一致"
-                else:
-                    validation = "要確認"
+                validation = (
+                    "一致" if difference <= 0.1 else "要確認"
+                )
 
             results.append({
                 "source_file": file.name,
-                "race_number": race_number or "",
-                "line_number": line_number + 1,
+                "race_number": block["race_number"],
                 "lap_count": len(laps),
                 "laps": "-".join(f"{v:.1f}" for v in laps),
                 "lap_total": lap_total,
-                "winner_time": winner_time,
+                "winner_time": winner_time or "",
                 "time_difference": difference,
                 "validation": validation
             })
 
+            print(
+                f"{block['race_number']}R "
+                f"勝ちタイム:{winner_time or '未取得'} "
+                f"ラップ合計:{lap_total} "
+                f"判定:{validation}"
+            )
+
     fields = [
         "source_file",
         "race_number",
-        "line_number",
         "lap_count",
         "laps",
         "lap_total",
@@ -146,18 +155,9 @@ def main():
         writer.writerows(results)
 
     print("--------------------------------")
-    print(f"抽出候補数: {len(results)}")
-
-    for row in results:
-        print(
-            f"{row['race_number']}R "
-            f"ラップ合計:{row['lap_total']}秒 "
-            f"勝ちタイム:{row['winner_time']} "
-            f"判定:{row['validation']}"
-        )
-
+    print(f"レース欄数: {len(results)}")
     print(f"保存先: {OUTPUT_FILE}")
-    print("※ 一致判定も最終確認前の候補です")
+    print("※ 一致判定は最終確認前の候補です")
 
 
 if __name__ == "__main__":
