@@ -9,20 +9,31 @@ INPUT_FILE = Path(
 OUTPUT_DIR = Path("data/race_results")
 OUTPUT_FILE = OUTPUT_DIR / "race_level_data.csv"
 
-VERSION = "2026-12-01-11"
+VERSION = "2026-12-01-12"
 
 
-def extract_laps(line):
-    values = re.findall(r"(\d{1,2})\s*\.\s*(\d)", line)
-    laps = [float(f"{a}.{b}") for a, b in values]
-    return laps if len(laps) >= 6 else []
+def normalize_text(text):
+    # OCRによる小数点周辺の空白を補正
+    text = re.sub(
+        r"(\d)\s*\.\s*(\d)",
+        r"\1.\2",
+        text
+    )
+    return text
 
 
 def time_to_seconds(value):
-    match = re.search(r"(\d):(\d{2})\.(\d)", value)
+    value = normalize_text(value)
+
+    match = re.fullmatch(
+        r"(\d):(\d{2})\.(\d)",
+        value
+    )
 
     if match:
-        minutes, seconds, tenth = map(int, match.groups())
+        minutes, seconds, tenth = map(
+            int, match.groups()
+        )
         return minutes * 60 + seconds + tenth / 10
 
     match = re.fullmatch(r"(\d{1,2})\.(\d)", value)
@@ -32,6 +43,22 @@ def time_to_seconds(value):
         return seconds + tenth / 10
 
     return None
+
+
+def extract_laps(line):
+    line = normalize_text(line)
+
+    values = re.findall(
+        r"(\d{1,2})\.(\d)",
+        line
+    )
+
+    laps = [
+        float(f"{a}.{b}")
+        for a, b in values
+    ]
+
+    return laps if len(laps) >= 6 else []
 
 
 def split_race_blocks(text):
@@ -120,12 +147,7 @@ def extract_race_info(lines):
         dirt_going = turf_going
         turf_going = ""
 
-    return (
-        distance,
-        course_type,
-        turf_going,
-        dirt_going
-    )
+    return distance, course_type, turf_going, dirt_going
 
 
 def extract_winner_time(lines):
@@ -139,7 +161,10 @@ def extract_winner_time(lines):
         if "|" not in line:
             continue
 
-        matches = re.findall(r"(\d:\d{2}\.\d)", line)
+        matches = re.findall(
+            r"\d:\d{2}\.\d",
+            normalize_text(line)
+        )
 
         if matches:
             return matches[-1]
@@ -147,14 +172,9 @@ def extract_winner_time(lines):
     return None
 
 
-def extract_laps_from_passage_times(
-    lines,
-    distance,
-    winner_seconds
-):
+def extract_passage_laps(lines, distance, winner_seconds):
     """
-    通過タイムから200mごとのラップを算出する。
-    通過タイムは200m、400m、600m...の累積タイムとして扱う。
+    200mごとの累積通過タイムからラップを計算する。
     """
 
     if (
@@ -179,6 +199,8 @@ def extract_laps_from_passage_times(
         "通過タイム", 1
     )[1]
 
+    passage_text = normalize_text(passage_text)
+
     values = re.findall(
         r"(?<!\d)(\d:\d{2}\.\d|\d{1,2}\.\d)(?!\d)",
         passage_text
@@ -189,9 +211,9 @@ def extract_laps_from_passage_times(
         for value in values
     ]
 
-    expected_intermediate = distance // 200 - 1
+    expected_count = distance // 200 - 1
 
-    if len(times) != expected_intermediate:
+    if len(times) != expected_count:
         return []
 
     if any(value is None for value in times):
@@ -209,7 +231,10 @@ def extract_laps_from_passage_times(
     cumulative = [0.0] + times + [winner_seconds]
 
     laps = [
-        round(cumulative[i + 1] - cumulative[i], 1)
+        round(
+            cumulative[i + 1] - cumulative[i],
+            1
+        )
         for i in range(len(cumulative) - 1)
     ]
 
@@ -217,6 +242,22 @@ def extract_laps_from_passage_times(
         return []
 
     return laps
+
+
+def compare_laps(first, second):
+    if not first or not second:
+        return "判定不可"
+
+    if len(first) != len(second):
+        return "不一致"
+
+    if all(
+        abs(a - b) <= 0.1
+        for a, b in zip(first, second)
+    ):
+        return "一致"
+
+    return "不一致"
 
 
 def main():
@@ -253,6 +294,7 @@ def main():
             if winner_time else None
         )
 
+        # 公式ハロンタイム
         lap_line = next(
             (
                 line for line in lines
@@ -261,33 +303,49 @@ def main():
             None
         )
 
+        official_laps = []
+
         if lap_line is not None:
             lap_text = lap_line.split(
                 "ハロンタイム", 1
             )[1]
 
-            laps = extract_laps(lap_text)
+            official_laps = extract_laps(lap_text)
 
-            lap_status = (
-                "取得成功"
-                if laps
-                else "OCR数字読み取り失敗"
-            )
+        # 通過タイムから算出
+        passage_laps = extract_passage_laps(
+            lines,
+            distance,
+            winner_seconds
+        )
+
+        # 公式ラップを優先
+        if official_laps:
+            laps = official_laps
+            lap_status = "公式ハロンタイム取得"
+
+            if passage_laps:
+                passage_check = compare_laps(
+                    official_laps,
+                    passage_laps
+                )
+            else:
+                passage_check = "未照合"
+
+        elif passage_laps:
+            laps = passage_laps
+            lap_status = "通過タイムから算出"
+            passage_check = "算出元"
 
         else:
-            laps = extract_laps_from_passage_times(
-                lines,
-                distance,
-                winner_seconds
-            )
+            laps = []
+            lap_status = "ラップ未取得"
+            passage_check = "判定不可"
 
-            lap_status = (
-                "通過タイムから算出"
-                if laps
-                else "ラップ未取得"
-            )
-
-        lap_total = round(sum(laps), 1) if laps else ""
+        lap_total = (
+            round(sum(laps), 1)
+            if laps else ""
+        )
 
         if distance and distance % 200 == 0 and laps:
             expected_laps = distance // 200
@@ -303,7 +361,8 @@ def main():
 
         if laps and winner_seconds is not None:
             difference = round(
-                abs(winner_seconds - lap_total), 1
+                abs(winner_seconds - lap_total),
+                1
             )
 
             time_check = (
@@ -315,19 +374,26 @@ def main():
             difference = ""
             time_check = "判定不可"
 
+        # 品質判定
         if not distance or not course_type:
             quality = "情報不足"
+
         elif course_type == "障害":
-            quality = "障害レース・分析対象外"
+            quality = "分析対象外"
+
         elif not turf_going and not dirt_going:
             quality = "馬場状態未取得"
+
         elif not laps:
             quality = "ラップ未取得"
+
         elif (
             lap_count_check != "一致"
             or time_check != "一致"
+            or passage_check == "不一致"
         ):
             quality = "要確認"
+
         else:
             quality = "確認済み候補"
 
@@ -349,6 +415,7 @@ def main():
             "lap_status": lap_status,
             "lap_count_check": lap_count_check,
             "time_check": time_check,
+            "passage_lap_check": passage_check,
             "quality": quality
         })
 
@@ -357,14 +424,18 @@ def main():
             f"距離:{distance or '未取得'} "
             f"コース:{course_type or '未取得'} "
             f"芝馬場:{turf_going or '未取得'} "
-            f"ダート馬場:{dirt_going or '未取得'} "
-            f"ラップ:{lap_status} "
+            f"ダート馬場:{dirt_going or '未取得'}"
+        )
+
+        print(
+            f"  ラップ:{lap_status} "
+            f"照合:{passage_check} "
             f"品質:{quality}"
         )
 
         if laps:
             print(
-                "  ラップ:",
+                "  ",
                 "-".join(f"{v:.1f}" for v in laps)
             )
 
@@ -384,6 +455,7 @@ def main():
         "lap_status",
         "lap_count_check",
         "time_check",
+        "passage_lap_check",
         "quality"
     ]
 
@@ -402,7 +474,7 @@ def main():
     print("--------------------------------")
     print(f"対象レース数: {len(results)}")
     print(f"保存先: {OUTPUT_FILE}")
-    print("※ 通過タイムから算出したラップは取得方法を区別")
+    print("※ 障害レースは分析対象外")
     print("※ 学習データにはまだ投入しません")
     print("================================")
 
