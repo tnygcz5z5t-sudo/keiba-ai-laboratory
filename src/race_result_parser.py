@@ -3,7 +3,9 @@ from pathlib import Path
 import re
 import csv
 
-INPUT_DIR = Path("data/official_extracted_text")
+INPUT_FILE = Path(
+    "data/official_extracted_text/2026-4tokyo2_race_ocr.txt"
+)
 OUTPUT_DIR = Path("data/race_results")
 OUTPUT_FILE = OUTPUT_DIR / "race_level_data.csv"
 
@@ -18,6 +20,7 @@ def time_to_seconds(value):
     match = re.search(r"(\d):(\d{2})\.(\d)", value)
     if not match:
         return None
+
     minutes, seconds, tenth = map(int, match.groups())
     return minutes * 60 + seconds + tenth / 10
 
@@ -28,12 +31,24 @@ def split_race_blocks(text):
     blocks = []
 
     for i, match in enumerate(matches):
-        start = match.end()
-        end = matches[i + 1].start() if i + 1 < len(matches) else len(text)
-
         page = int(match.group(1))
         side = match.group(2)
-        race_number = (page - 1) * 2 + (1 if side == "LEFT" else 2)
+
+        # 7ページ目以降は集計ページなので除外
+        if page < 1 or page > 6:
+            continue
+
+        start = match.end()
+
+        # 次のページ区切りまでを現在の欄とする
+        end = (
+            matches[i + 1].start()
+            if i + 1 < len(matches)
+            else len(text)
+        )
+
+        race_number = (page - 1) * 2
+        race_number += 1 if side == "LEFT" else 2
 
         blocks.append({
             "race_number": race_number,
@@ -47,10 +62,12 @@ def extract_winner_time(lines):
     for line in lines:
         if any(word in line for word in ["レコード", "本賞", "発走"]):
             continue
+
         if "|" not in line:
             continue
 
         matches = re.findall(r"(\d:\d{2}\.\d)", line)
+
         if matches:
             return matches[-1]
 
@@ -59,75 +76,81 @@ def extract_winner_time(lines):
 
 def main():
     print("================================")
-    print("JRAレース結果・ラップ品質監査")
-    print("VERSION: 2026-12-01-04")
+    print("JRA公式レース結果・ラップ監査")
+    print("VERSION: 2026-12-01-05")
     print("================================")
 
-    files = sorted(INPUT_DIR.glob("*_race_ocr.txt"))
+    if not INPUT_FILE.exists():
+        raise FileNotFoundError(
+            f"対象OCRファイルがありません: {INPUT_FILE}"
+        )
 
-    if not files:
-        raise FileNotFoundError("左右分割OCRテキストがありません")
+    text = INPUT_FILE.read_text(encoding="utf-8")
+    blocks = split_race_blocks(text)
 
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     results = []
 
-    for file in files:
-        text = file.read_text(encoding="utf-8")
-        blocks = split_race_blocks(text)
+    for block in blocks:
+        lines = block["text"].splitlines()
 
-        for block in blocks:
-            lines = block["text"].splitlines()
+        winner_time = extract_winner_time(lines)
+        winner_seconds = (
+            time_to_seconds(winner_time)
+            if winner_time else None
+        )
 
-            winner_time = extract_winner_time(lines)
-            winner_seconds = time_to_seconds(winner_time) if winner_time else None
+        lap_line = next(
+            (line for line in lines if "ハロンタイム" in line),
+            None
+        )
 
-            lap_line = next(
-                (line for line in lines if "ハロンタイム" in line),
-                None
+        if lap_line is None:
+            laps = []
+            reason = "ハロンタイム記載なし"
+        else:
+            lap_text = lap_line.split("ハロンタイム", 1)[1]
+            laps = extract_laps(lap_text)
+            reason = (
+                "取得成功" if laps
+                else "OCR数字読み取り失敗"
             )
 
-            if lap_line is None:
-                laps = []
-                reason = "ハロンタイム記載なし"
-            else:
-                lap_text = lap_line.split("ハロンタイム", 1)[1]
-                laps = extract_laps(lap_text)
+        lap_total = round(sum(laps), 1) if laps else ""
 
-                if not laps:
-                    reason = "OCR数字読み取り失敗"
-                else:
-                    reason = "取得成功"
-
-            lap_total = round(sum(laps), 1) if laps else ""
-
-            if not laps:
-                validation = "ラップ未取得"
-                difference = ""
-            elif winner_seconds is None:
-                validation = "勝ちタイム未取得"
-                difference = ""
-            else:
-                difference = round(abs(winner_seconds - lap_total), 1)
-                validation = "一致" if difference <= 0.1 else "要確認"
-
-            results.append({
-                "source_file": file.name,
-                "race_number": block["race_number"],
-                "lap_count": len(laps),
-                "laps": "-".join(f"{v:.1f}" for v in laps),
-                "lap_total": lap_total,
-                "winner_time": winner_time or "",
-                "time_difference": difference,
-                "lap_status": reason,
-                "validation": validation
-            })
-
-            print(
-                f"{block['race_number']}R "
-                f"ラップ:{reason} "
-                f"勝ちタイム:{winner_time or '未取得'} "
-                f"判定:{validation}"
+        if not laps:
+            validation = "ラップ未取得"
+            difference = ""
+        elif winner_seconds is None:
+            validation = "勝ちタイム未取得"
+            difference = ""
+        else:
+            difference = round(
+                abs(winner_seconds - lap_total), 1
             )
+            validation = (
+                "一致" if difference <= 0.1
+                else "要確認"
+            )
+
+        results.append({
+            "source_file": INPUT_FILE.name,
+            "race_number": block["race_number"],
+            "lap_count": len(laps),
+            "laps": "-".join(f"{v:.1f}" for v in laps),
+            "lap_total": lap_total,
+            "winner_time": winner_time or "",
+            "time_difference": difference,
+            "lap_status": reason,
+            "validation": validation
+        })
+
+        print(
+            f"{block['race_number']}R "
+            f"ラップ:{reason} "
+            f"勝ちタイム:{winner_time or '未取得'} "
+            f"判定:{validation}"
+        )
 
     fields = [
         "source_file",
@@ -141,12 +164,15 @@ def main():
         "validation"
     ]
 
-    with OUTPUT_FILE.open("w", newline="", encoding="utf-8-sig") as f:
+    with OUTPUT_FILE.open(
+        "w", newline="", encoding="utf-8-sig"
+    ) as f:
         writer = csv.DictWriter(f, fieldnames=fields)
         writer.writeheader()
         writer.writerows(results)
 
     print("--------------------------------")
+    print(f"対象ファイル: {INPUT_FILE.name}")
     print(f"レース欄数: {len(results)}")
     print(f"保存先: {OUTPUT_FILE}")
     print("※ 学習データにはまだ使用しません")
