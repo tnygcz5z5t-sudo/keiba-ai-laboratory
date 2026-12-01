@@ -35,7 +35,6 @@ def split_race_blocks(text):
         page = int(match.group(1))
         side = match.group(2)
 
-        # 7ページ目以降は集計ページなので除外
         if not 1 <= page <= 6:
             continue
 
@@ -57,35 +56,69 @@ def split_race_blocks(text):
     return blocks
 
 
-def extract_race_info(lines):
-    header = "\n".join(lines[:8])
-
-    surface = ""
-    if "ダート" in header:
-        surface = "ダート"
-    elif "芝" in header:
-        surface = "芝"
-
-    going = ""
-    for condition in ["不良", "重", "稍重", "良"]:
-        if condition in header:
-            going = condition
-            break
-
-    distance = None
-
-    distance_match = re.search(
+def extract_distance(header):
+    match = re.search(
         r"(?<!\d)([1-3])[.,]\s*(\d{3})",
         header
     )
 
-    if distance_match:
-        distance = (
-            int(distance_match.group(1)) * 1000
-            + int(distance_match.group(2))
-        )
+    if not match:
+        return None
 
-    return distance, surface, going
+    return (
+        int(match.group(1)) * 1000
+        + int(match.group(2))
+    )
+
+
+def extract_going(header):
+    # 「負担重量」などの誤認を避けるため、
+    # レース見出しのコース表記付近だけを確認する
+    match = re.search(
+        r"\((?:芝|ダート)(?:・左|・右|・直)?\)\s*"
+        r"([良稍重不良・／/]+)",
+        header
+    )
+
+    if not match:
+        return "", ""
+
+    values = re.findall(
+        r"不良|稍重|重|良",
+        match.group(1)
+    )
+
+    if len(values) >= 2:
+        return values[0], values[1]
+
+    if len(values) == 1:
+        return values[0], ""
+
+    return "", ""
+
+
+def extract_race_info(lines):
+    header = "\n".join(lines[:10])
+
+    distance = extract_distance(header)
+
+    if "障害" in header:
+        course_type = "障害"
+    elif "ダート" in header:
+        course_type = "ダート"
+    elif "芝" in header:
+        course_type = "芝"
+    else:
+        course_type = ""
+
+    turf_going, dirt_going = extract_going(header)
+
+    return (
+        distance,
+        course_type,
+        turf_going,
+        dirt_going
+    )
 
 
 def extract_winner_time(lines):
@@ -110,7 +143,7 @@ def extract_winner_time(lines):
 def main():
     print("================================")
     print("JRAレース情報・整合性監査")
-    print("VERSION: 2026-12-01-07")
+    print("VERSION: 2026-12-01-08")
     print("================================")
 
     if not INPUT_FILE.exists():
@@ -127,7 +160,12 @@ def main():
     for block in blocks:
         lines = block["text"].splitlines()
 
-        distance, surface, going = extract_race_info(lines)
+        (
+            distance,
+            course_type,
+            turf_going,
+            dirt_going
+        ) = extract_race_info(lines)
 
         winner_time = extract_winner_time(lines)
         winner_seconds = (
@@ -161,7 +199,6 @@ def main():
 
         lap_total = round(sum(laps), 1) if laps else ""
 
-        # 距離から期待ラップ数を計算
         if distance and distance % 200 == 0 and laps:
             expected_laps = distance // 200
 
@@ -174,7 +211,6 @@ def main():
             expected_laps = ""
             lap_count_check = "判定不可"
 
-        # 勝ちタイムとラップ合計を比較
         if laps and winner_seconds is not None:
             difference = round(
                 abs(winner_seconds - lap_total), 1
@@ -189,19 +225,20 @@ def main():
             difference = ""
             time_check = "判定不可"
 
-        # データ品質判定
-        if not distance or not surface or not going:
-            quality = "情報不足"
+        going_values = [
+            value for value in [turf_going, dirt_going]
+            if value
+        ]
 
+        if not distance or not course_type or not going_values:
+            quality = "情報不足"
         elif lap_status != "取得成功":
             quality = "ラップ未取得"
-
         elif (
             lap_count_check != "一致"
             or time_check != "一致"
         ):
             quality = "要確認"
-
         else:
             quality = "確認済み候補"
 
@@ -209,8 +246,9 @@ def main():
             "source_file": INPUT_FILE.name,
             "race_number": block["race_number"],
             "distance": distance or "",
-            "surface": surface,
-            "going": going,
+            "course_type": course_type,
+            "turf_going": turf_going,
+            "dirt_going": dirt_going,
             "winner_time": winner_time or "",
             "lap_count": len(laps),
             "expected_laps": expected_laps,
@@ -228,18 +266,19 @@ def main():
         print(
             f"{block['race_number']}R "
             f"距離:{distance or '未取得'} "
-            f"コース:{surface or '未取得'} "
-            f"馬場:{going or '未取得'} "
-            f"ラップ数:{len(laps)} "
-            f"判定:{quality}"
+            f"コース:{course_type or '未取得'} "
+            f"芝馬場:{turf_going or '未取得'} "
+            f"ダート馬場:{dirt_going or '未取得'} "
+            f"品質:{quality}"
         )
 
     fields = [
         "source_file",
         "race_number",
         "distance",
-        "surface",
-        "going",
+        "course_type",
+        "turf_going",
+        "dirt_going",
         "winner_time",
         "lap_count",
         "expected_laps",
@@ -261,7 +300,6 @@ def main():
             f,
             fieldnames=fields
         )
-
         writer.writeheader()
         writer.writerows(results)
 
