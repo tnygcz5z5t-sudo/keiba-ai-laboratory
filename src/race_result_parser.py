@@ -72,33 +72,31 @@ def extract_distance(header):
 
 
 def extract_going(header):
-    # 「負担重量」などの誤認を避けるため、
-    # レース見出しのコース表記付近だけを確認する
-    match = re.search(
-        r"\((?:芝|ダート)(?:・左|・右|・直)?\)\s*"
-        r"([良稍重不良・／/]+)",
+    # 芝・ダートの馬場状態が並んでいる表記を探す
+    pair_match = re.search(
+        r"(不良|稍重|重|良)\s*[・/]\s*"
+        r"(不良|稍重|重|良)",
         header
     )
 
-    if not match:
-        return "", ""
+    if pair_match:
+        return pair_match.group(1), pair_match.group(2)
 
-    values = re.findall(
-        r"不良|稍重|重|良",
-        match.group(1)
+    # 単独の馬場状態
+    # 「負担重量」などの文字列は検索対象にしない
+    code_match = re.search(
+        r"コード.{0,30}?(不良|稍重|重|良)",
+        header
     )
 
-    if len(values) >= 2:
-        return values[0], values[1]
-
-    if len(values) == 1:
-        return values[0], ""
+    if code_match:
+        return code_match.group(1), ""
 
     return "", ""
 
 
 def extract_race_info(lines):
-    header = "\n".join(lines[:10])
+    header = "\n".join(lines[:12])
 
     distance = extract_distance(header)
 
@@ -143,7 +141,7 @@ def extract_winner_time(lines):
 def main():
     print("================================")
     print("JRAレース情報・整合性監査")
-    print("VERSION: 2026-12-01-08")
+    print("VERSION: 2026-12-01-09")
     print("================================")
 
     if not INPUT_FILE.exists():
@@ -168,6 +166,7 @@ def main():
         ) = extract_race_info(lines)
 
         winner_time = extract_winner_time(lines)
+
         winner_seconds = (
             time_to_seconds(winner_time)
             if winner_time else None
@@ -225,20 +224,24 @@ def main():
             difference = ""
             time_check = "判定不可"
 
-        going_values = [
-            value for value in [turf_going, dirt_going]
-            if value
-        ]
-
-        if not distance or not course_type or not going_values:
+        if not distance or not course_type:
             quality = "情報不足"
+
+        elif course_type == "障害":
+            quality = "障害レース・個別確認"
+
+        elif not turf_going and not dirt_going:
+            quality = "馬場状態未取得"
+
         elif lap_status != "取得成功":
             quality = "ラップ未取得"
+
         elif (
             lap_count_check != "一致"
             or time_check != "一致"
         ):
             quality = "要確認"
+
         else:
             quality = "確認済み候補"
 
@@ -269,7 +272,8 @@ def main():
             f"コース:{course_type or '未取得'} "
             f"芝馬場:{turf_going or '未取得'} "
             f"ダート馬場:{dirt_going or '未取得'} "
-            f"品質:{quality}"
+            f"ラップ:{lap_status} "
+            f"判定:{quality}"
         )
 
     fields = [
@@ -300,13 +304,14 @@ def main():
             f,
             fieldnames=fields
         )
+
         writer.writeheader()
         writer.writerows(results)
 
     print("--------------------------------")
     print(f"対象レース数: {len(results)}")
     print(f"保存先: {OUTPUT_FILE}")
-    print("※ まだ学習データには投入しません")
+    print("※ 学習データにはまだ投入しません")
     print("================================")
 
 
