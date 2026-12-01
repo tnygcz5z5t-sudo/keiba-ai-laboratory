@@ -32,10 +32,15 @@ jobs:
         run: |
           python src/official_results_audit.py
 
-      - name: Upload extracted text
+      - name: Extract race-level data
+        run: |
+          python src/race_result_parser.py
+
+      - name: Upload extracted data
         uses: actions/upload-artifact@v4
         with:
           name: official-results-audit
           path: |
             data/official_extracted_text/
             data/official_page_images/
+            data/race_results/
