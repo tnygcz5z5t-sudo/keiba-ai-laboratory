@@ -36,6 +36,10 @@ jobs:
         run: |
           python src/race_result_parser.py
 
+      - name: Validate race metadata
+        run: |
+          python src/race_metadata_validator.py
+
       - name: Upload extracted data
         uses: actions/upload-artifact@v4
         with:
