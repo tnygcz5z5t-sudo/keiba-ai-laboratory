@@ -1,5 +1,7 @@
+
 source_file,race_number,manual_audit_status,note
 2026-4tokyo2_race_ocr.txt,1,verified,OCR原文とCSV一致
+2026-4tokyo2_race_ocr.txt,2,verified,通過タイムからラップを算出・勝ちタイムと一致
 2026-4tokyo2_race_ocr.txt,5,verified,OCR原文とCSV一致
 2026-4tokyo2_race_ocr.txt,6,verified,OCR原文とCSV一致
 2026-4tokyo2_race_ocr.txt,7,verified,OCR原文とCSV一致
