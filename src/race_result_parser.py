@@ -72,7 +72,6 @@ def extract_distance(header):
 
 
 def extract_going(header):
-    # 芝・ダートの馬場状態が並んでいる表記を探す
     pair_match = re.search(
         r"(不良|稍重|重|良)\s*[・/]\s*"
         r"(不良|稍重|重|良)",
@@ -82,8 +81,6 @@ def extract_going(header):
     if pair_match:
         return pair_match.group(1), pair_match.group(2)
 
-    # 単独の馬場状態
-    # 「負担重量」などの文字列は検索対象にしない
     code_match = re.search(
         r"コード.{0,30}?(不良|稍重|重|良)",
         header
@@ -110,6 +107,11 @@ def extract_race_info(lines):
         course_type = ""
 
     turf_going, dirt_going = extract_going(header)
+
+    # 通常のダートレースはダート列へ割り当てる
+    if course_type == "ダート":
+        dirt_going = turf_going
+        turf_going = ""
 
     return (
         distance,
@@ -141,7 +143,7 @@ def extract_winner_time(lines):
 def main():
     print("================================")
     print("JRAレース情報・整合性監査")
-    print("VERSION: 2026-12-01-09")
+    print("VERSION: 2026-12-01-10")
     print("================================")
 
     if not INPUT_FILE.exists():
@@ -226,22 +228,17 @@ def main():
 
         if not distance or not course_type:
             quality = "情報不足"
-
         elif course_type == "障害":
             quality = "障害レース・個別確認"
-
         elif not turf_going and not dirt_going:
             quality = "馬場状態未取得"
-
         elif lap_status != "取得成功":
             quality = "ラップ未取得"
-
         elif (
             lap_count_check != "一致"
             or time_check != "一致"
         ):
             quality = "要確認"
-
         else:
             quality = "確認済み候補"
 
@@ -272,8 +269,7 @@ def main():
             f"コース:{course_type or '未取得'} "
             f"芝馬場:{turf_going or '未取得'} "
             f"ダート馬場:{dirt_going or '未取得'} "
-            f"ラップ:{lap_status} "
-            f"判定:{quality}"
+            f"品質:{quality}"
         )
 
     fields = [
@@ -304,7 +300,6 @@ def main():
             f,
             fieldnames=fields
         )
-
         writer.writeheader()
         writer.writerows(results)
 
