@@ -18,6 +18,7 @@ def extract_laps(line):
 
 def time_to_seconds(value):
     match = re.search(r"(\d):(\d{2})\.(\d)", value)
+
     if not match:
         return None
 
@@ -34,11 +35,16 @@ def split_race_blocks(text):
         page = int(match.group(1))
         side = match.group(2)
 
+        # 7ページ目以降は集計ページなので除外
         if not 1 <= page <= 6:
             continue
 
         start = match.end()
-        end = matches[i + 1].start() if i + 1 < len(matches) else len(text)
+        end = (
+            matches[i + 1].start()
+            if i + 1 < len(matches)
+            else len(text)
+        )
 
         race_number = (page - 1) * 2
         race_number += 1 if side == "LEFT" else 2
@@ -68,27 +74,26 @@ def extract_race_info(lines):
 
     distance = None
 
-    # レース見出し付近の距離表記を探す
-    distance_patterns = [
-        r"(?<!\d)1[.,]\s*(\d{3})",
-        r"(?<!\d)2[.,]\s*(\d{3})",
-        r"(?<!\d)3[.,]\s*(\d{3})"
-    ]
+    distance_match = re.search(
+        r"(?<!\d)([1-3])[.,]\s*(\d{3})",
+        header
+    )
 
-    for pattern in distance_patterns:
-        match = re.search(pattern, header)
-
-        if match:
-            prefix = pattern[pattern.find("(?<!") + 4]
-            distance = int(prefix) * 1000 + int(match.group(1))
-            break
+    if distance_match:
+        distance = (
+            int(distance_match.group(1)) * 1000
+            + int(distance_match.group(2))
+        )
 
     return distance, surface, going
 
 
 def extract_winner_time(lines):
     for line in lines:
-        if any(word in line for word in ["レコード", "本賞", "発走"]):
+        if any(
+            word in line
+            for word in ["レコード", "本賞", "発走"]
+        ):
             continue
 
         if "|" not in line:
@@ -105,7 +110,7 @@ def extract_winner_time(lines):
 def main():
     print("================================")
     print("JRAレース情報・整合性監査")
-    print("VERSION: 2026-12-01-06")
+    print("VERSION: 2026-12-01-07")
     print("================================")
 
     if not INPUT_FILE.exists():
@@ -131,7 +136,10 @@ def main():
         )
 
         lap_line = next(
-            (line for line in lines if "ハロンタイム" in line),
+            (
+                line for line in lines
+                if "ハロンタイム" in line
+            ),
             None
         )
 
@@ -139,43 +147,61 @@ def main():
             laps = []
             lap_status = "ハロンタイム記載なし"
         else:
-            lap_text = lap_line.split("ハロンタイム", 1)[1]
+            lap_text = lap_line.split(
+                "ハロンタイム", 1
+            )[1]
+
             laps = extract_laps(lap_text)
+
             lap_status = (
-                "取得成功" if laps
+                "取得成功"
+                if laps
                 else "OCR数字読み取り失敗"
             )
 
         lap_total = round(sum(laps), 1) if laps else ""
 
-        if distance and laps:
+        # 距離から期待ラップ数を計算
+        if distance and distance % 200 == 0 and laps:
             expected_laps = distance // 200
+
             lap_count_check = (
-                "一致" if len(laps) == expected_laps
+                "一致"
+                if len(laps) == expected_laps
                 else "不一致"
             )
         else:
             expected_laps = ""
             lap_count_check = "判定不可"
 
+        # 勝ちタイムとラップ合計を比較
         if laps and winner_seconds is not None:
             difference = round(
                 abs(winner_seconds - lap_total), 1
             )
+
             time_check = (
-                "一致" if difference <= 0.1
+                "一致"
+                if difference <= 0.1
                 else "不一致"
             )
         else:
             difference = ""
             time_check = "判定不可"
 
+        # データ品質判定
         if not distance or not surface or not going:
             quality = "情報不足"
+
         elif lap_status != "取得成功":
             quality = "ラップ未取得"
-        elif lap_count_check != "一致" or time_check != "一致":
+
+        elif (
+            lap_count_check != "一致"
+            or time_check != "一致"
+        ):
             quality = "要確認"
+
         else:
             quality = "確認済み候補"
 
@@ -188,7 +214,9 @@ def main():
             "winner_time": winner_time or "",
             "lap_count": len(laps),
             "expected_laps": expected_laps,
-            "laps": "-".join(f"{v:.1f}" for v in laps),
+            "laps": "-".join(
+                f"{value:.1f}" for value in laps
+            ),
             "lap_total": lap_total,
             "time_difference": difference,
             "lap_status": lap_status,
@@ -203,7 +231,7 @@ def main():
             f"コース:{surface or '未取得'} "
             f"馬場:{going or '未取得'} "
             f"ラップ数:{len(laps)} "
-            f"品質:{quality}"
+            f"判定:{quality}"
         )
 
     fields = [
@@ -225,16 +253,23 @@ def main():
     ]
 
     with OUTPUT_FILE.open(
-        "w", newline="", encoding="utf-8-sig"
+        "w",
+        newline="",
+        encoding="utf-8-sig"
     ) as f:
-        writer = csv.DictWriter(f, fieldnames=fields)
+        writer = csv.DictWriter(
+            f,
+            fieldnames=fields
+        )
+
         writer.writeheader()
         writer.writerows(results)
 
     print("--------------------------------")
     print(f"対象レース数: {len(results)}")
     print(f"保存先: {OUTPUT_FILE}")
-    print("※ 品質判定は学習投入前の候補判定です")
+    print("※ まだ学習データには投入しません")
+    print("================================")
 
 
 if __name__ == "__main__":
