@@ -9,6 +9,8 @@ INPUT_FILE = Path(
 OUTPUT_DIR = Path("data/race_results")
 OUTPUT_FILE = OUTPUT_DIR / "race_level_data.csv"
 
+VERSION = "2026-12-01-11"
+
 
 def extract_laps(line):
     values = re.findall(r"(\d{1,2})\s*\.\s*(\d)", line)
@@ -19,11 +21,17 @@ def extract_laps(line):
 def time_to_seconds(value):
     match = re.search(r"(\d):(\d{2})\.(\d)", value)
 
-    if not match:
-        return None
+    if match:
+        minutes, seconds, tenth = map(int, match.groups())
+        return minutes * 60 + seconds + tenth / 10
 
-    minutes, seconds, tenth = map(int, match.groups())
-    return minutes * 60 + seconds + tenth / 10
+    match = re.fullmatch(r"(\d{1,2})\.(\d)", value)
+
+    if match:
+        seconds, tenth = map(int, match.groups())
+        return seconds + tenth / 10
+
+    return None
 
 
 def split_race_blocks(text):
@@ -108,7 +116,6 @@ def extract_race_info(lines):
 
     turf_going, dirt_going = extract_going(header)
 
-    # 通常のダートレースはダート列へ割り当てる
     if course_type == "ダート":
         dirt_going = turf_going
         turf_going = ""
@@ -140,10 +147,82 @@ def extract_winner_time(lines):
     return None
 
 
+def extract_laps_from_passage_times(
+    lines,
+    distance,
+    winner_seconds
+):
+    """
+    通過タイムから200mごとのラップを算出する。
+    通過タイムは200m、400m、600m...の累積タイムとして扱う。
+    """
+
+    if (
+        not distance
+        or distance % 200 != 0
+        or winner_seconds is None
+    ):
+        return []
+
+    passage_line = next(
+        (
+            line for line in lines
+            if "通過タイム" in line
+        ),
+        None
+    )
+
+    if passage_line is None:
+        return []
+
+    passage_text = passage_line.split(
+        "通過タイム", 1
+    )[1]
+
+    values = re.findall(
+        r"(?<!\d)(\d:\d{2}\.\d|\d{1,2}\.\d)(?!\d)",
+        passage_text
+    )
+
+    times = [
+        time_to_seconds(value)
+        for value in values
+    ]
+
+    expected_intermediate = distance // 200 - 1
+
+    if len(times) != expected_intermediate:
+        return []
+
+    if any(value is None for value in times):
+        return []
+
+    if any(
+        times[i] >= times[i + 1]
+        for i in range(len(times) - 1)
+    ):
+        return []
+
+    if times[-1] >= winner_seconds:
+        return []
+
+    cumulative = [0.0] + times + [winner_seconds]
+
+    laps = [
+        round(cumulative[i + 1] - cumulative[i], 1)
+        for i in range(len(cumulative) - 1)
+    ]
+
+    if any(lap <= 0 for lap in laps):
+        return []
+
+    return laps
+
+
 def main():
     print("================================")
     print("JRAレース情報・整合性監査")
-    print("VERSION: 2026-12-01-10")
+    print(f"VERSION: {VERSION}")
     print("================================")
 
     if not INPUT_FILE.exists():
@@ -182,10 +261,7 @@ def main():
             None
         )
 
-        if lap_line is None:
-            laps = []
-            lap_status = "ハロンタイム記載なし"
-        else:
+        if lap_line is not None:
             lap_text = lap_line.split(
                 "ハロンタイム", 1
             )[1]
@@ -196,6 +272,19 @@ def main():
                 "取得成功"
                 if laps
                 else "OCR数字読み取り失敗"
+            )
+
+        else:
+            laps = extract_laps_from_passage_times(
+                lines,
+                distance,
+                winner_seconds
+            )
+
+            lap_status = (
+                "通過タイムから算出"
+                if laps
+                else "ラップ未取得"
             )
 
         lap_total = round(sum(laps), 1) if laps else ""
@@ -229,10 +318,10 @@ def main():
         if not distance or not course_type:
             quality = "情報不足"
         elif course_type == "障害":
-            quality = "障害レース・個別確認"
+            quality = "障害レース・分析対象外"
         elif not turf_going and not dirt_going:
             quality = "馬場状態未取得"
-        elif lap_status != "取得成功":
+        elif not laps:
             quality = "ラップ未取得"
         elif (
             lap_count_check != "一致"
@@ -269,8 +358,15 @@ def main():
             f"コース:{course_type or '未取得'} "
             f"芝馬場:{turf_going or '未取得'} "
             f"ダート馬場:{dirt_going or '未取得'} "
+            f"ラップ:{lap_status} "
             f"品質:{quality}"
         )
+
+        if laps:
+            print(
+                "  ラップ:",
+                "-".join(f"{v:.1f}" for v in laps)
+            )
 
     fields = [
         "source_file",
@@ -306,6 +402,7 @@ def main():
     print("--------------------------------")
     print(f"対象レース数: {len(results)}")
     print(f"保存先: {OUTPUT_FILE}")
+    print("※ 通過タイムから算出したラップは取得方法を区別")
     print("※ 学習データにはまだ投入しません")
     print("================================")
 
