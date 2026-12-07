@@ -45,6 +45,10 @@ jobs:
         run: |
           python src/race_lap_features.py
 
+      - name: Extract horse-level results
+        run: |
+          python src/horse_result_parser.py
+
       - name: Upload extracted data
         uses: actions/upload-artifact@v4
         with:
