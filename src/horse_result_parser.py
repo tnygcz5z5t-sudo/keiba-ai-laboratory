@@ -14,19 +14,22 @@ INPUT_FILE = Path(
 OUTPUT_DIR = Path("data/race_results")
 OUTPUT_FILE = OUTPUT_DIR / "horse_result_data.csv"
 
-VERSION = "2026-12-07-03"
+VERSION = "2026-12-07-04"
 
-SEX_AGE_PATTERN = re.compile(
-    r"(牡|牝|セ|騙)\s*(\d+)"
-)
+MAX_PAGE = 6
+MAX_RACE = 12
 
 PAGE_PATTERN = re.compile(
     r"--- PAGE (\d+) (LEFT|RIGHT) ---"
 )
 
+SEX_AGE_PATTERN = re.compile(
+    r"(牡|牝|セ|騙)\s*(\d+)"
+)
+
 
 # =====================================
-# OCRテキストの整理
+# OCRテキスト整理
 # =====================================
 
 def normalize_text(text):
@@ -36,6 +39,11 @@ def normalize_text(text):
     return text.strip()
 
 
+# =====================================
+# ページ・レース分割
+# 1～6ページのみ対象
+# =====================================
+
 def split_race_blocks(text):
     matches = list(PAGE_PATTERN.finditer(text))
     blocks = []
@@ -43,6 +51,10 @@ def split_race_blocks(text):
     for i, match in enumerate(matches):
         page = int(match.group(1))
         side = match.group(2)
+
+        # 7ページ以降は除外
+        if page < 1 or page > MAX_PAGE:
+            continue
 
         start = match.end()
 
@@ -57,6 +69,10 @@ def split_race_blocks(text):
             race_number += 1
         else:
             race_number += 2
+
+        # 13R・14Rなどは絶対に処理しない
+        if race_number < 1 or race_number > MAX_RACE:
+            continue
 
         blocks.append({
             "page": page,
@@ -74,12 +90,11 @@ def split_race_blocks(text):
 
 def is_obstacle_race(text):
     header = "\n".join(text.splitlines()[:15])
-
     return "障害" in header
 
 
 # =====================================
-# 馬の結果行を抽出
+# 馬の結果行抽出
 # =====================================
 
 def extract_horse_lines(text):
@@ -98,7 +113,7 @@ def extract_horse_lines(text):
 
 
 # =====================================
-# 馬名・枠番・馬番などの抽出
+# 馬データ抽出
 # =====================================
 
 def extract_horse_data(line):
@@ -111,55 +126,52 @@ def extract_horse_data(line):
     sex = match.group(1)
     age = match.group(2)
 
-    # 区切り記号を利用して数字を抽出
+    # 数字と区切りを保持して分解
     parts = [
         part.strip()
         for part in prefix.split("|")
-        if part.strip()
     ]
 
     numeric_parts = []
 
     for part in parts:
-        number_match = re.fullmatch(r"\d{1,2}", part)
-
-        if number_match:
+        if re.fullmatch(r"\d{1,2}", part):
             numeric_parts.append(part)
 
-    finish = ""
     frame = ""
     horse_number = ""
+    finish = ""
 
-    # 数字が3つある場合
-    # 着順・枠番・馬番として候補を記録
+    # OCRに3つ以上の数字がある場合のみ
+    # 着順・枠番・馬番の候補として記録
     if len(numeric_parts) >= 3:
         finish = numeric_parts[0]
         frame = numeric_parts[1]
         horse_number = numeric_parts[2]
 
-    # 数字が2つの場合は意味を断定しない
-    # 誤った着順・馬番の登録を防ぐ
+    # 2つの場合は枠番・馬番の候補
+    elif len(numeric_parts) == 2:
+        frame = numeric_parts[0]
+        horse_number = numeric_parts[1]
+
+    # 1つの場合は馬番候補
+    elif len(numeric_parts) == 1:
+        horse_number = numeric_parts[0]
 
     # 馬名候補
-    name_part = prefix
+    horse_name = prefix
 
-    if len(numeric_parts) >= 3:
-        name_part = prefix.split("|")[-1]
-
-    else:
-        # 数字部分を除いた残りを馬名候補にする
-        name_part = re.sub(
-            r"^\s*\d{1,2}\s*[|]?\s*",
+    for number in numeric_parts:
+        horse_name = re.sub(
+            r"(?<!\d)" + re.escape(number) + r"(?!\d)",
             "",
-            prefix
+            horse_name,
+            count=1
         )
 
-    horse_name = name_part.replace("|", "")
+    horse_name = horse_name.replace("|", "")
     horse_name = re.sub(r"\s+", "", horse_name)
     horse_name = horse_name.strip("・:：")
-
-    # 性齢
-    sex_age = sex + age
 
     return {
         "finish": finish,
@@ -168,12 +180,12 @@ def extract_horse_data(line):
         "horse_name": horse_name,
         "sex": sex,
         "age": age,
-        "sex_age": sex_age
+        "sex_age": sex + age
     }
 
 
 # =====================================
-# レース単位の馬データ作成
+# レース解析
 # =====================================
 
 def parse_race(block):
@@ -206,10 +218,11 @@ def parse_race(block):
         if not horse["finish"]:
             missing.append("finish")
 
-        status = "parsed"
-
-        if missing:
-            status = "check_required"
+        status = (
+            "parsed"
+            if not missing
+            else "check_required"
+        )
 
         results.append({
             "page": block["page"],
@@ -337,6 +350,7 @@ def main():
     )
 
     print("--------------------------------")
+    print(f"対象ページ: 1～{MAX_PAGE}ページ")
     print(f"全レース数: {len(blocks)}")
     print(f"抽出成功レース数: {success_races}")
     print(f"障害レース除外数: {obstacle_races}")
@@ -346,9 +360,10 @@ def main():
     print(f"要確認データ: {check_count}")
     print(f"保存先: {OUTPUT_FILE}")
     print("--------------------------------")
-    print("※ 不確かな着順・枠番・馬番は空欄")
+    print("※ 7ページ以降は処理対象外")
+    print("※ 13R・14Rは処理対象外")
     print("※ 元のOCR行をraw_lineに保存")
-    print("※ この段階では学習データに追加しません")
+    print("※ 学習データにはまだ追加しません")
     print("================================")
 
 
