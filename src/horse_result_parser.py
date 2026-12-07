@@ -5,8 +5,9 @@ import re
 
 INPUT_FILE = Path("data/official_extracted_text/2026-4tokyo2_race_ocr.txt")
 OUTPUT_FILE = Path("data/race_results/horse_result_data.csv")
+REVIEW_FILE = Path("data/race_results/horse_result_review.csv")
 
-VERSION = "2026-12-07-08"
+VERSION = "2026-12-07-09"
 
 RACE_MAP = {
     (1, "LEFT"): 1,
@@ -44,9 +45,38 @@ FIELDNAMES = [
     "raw_line",
 ]
 
+REVIEW_FIELDNAMES = [
+    "page",
+    "side",
+    "race_number",
+    "line_number",
+    "review_reason",
+    "raw_line",
+]
+
+# 馬別結果ではない可能性が高い行に含まれる語句
+NON_HORSE_KEYWORDS = [
+    "レコード",
+    "ハロン",
+    "通過順位",
+    "通過タイム",
+    "ペース",
+    "ラップ",
+    "本賞金",
+    "発走時刻",
+    "発走時間",
+    "天候",
+    "馬場状態",
+    "負担重量は",
+    "売得金",
+]
+
 
 def read_text(path):
-    return path.read_text(encoding="utf-8-sig", errors="replace")
+    return path.read_text(
+        encoding="utf-8-sig",
+        errors="replace"
+    )
 
 
 def normalize_text(text):
@@ -60,6 +90,7 @@ def normalize_text(text):
         "．": ".",
         "　": " ",
         "Ｏ": "0",
+        "ｏ": "0",
         "Ｉ": "1",
         "ｌ": "1",
     }
@@ -67,7 +98,6 @@ def normalize_text(text):
     for old, new in replacements.items():
         text = text.replace(old, new)
 
-    # JRA PDFの特殊フォントで数字に化けている文字を補正
     special_digits = str.maketrans({
         "⚐": "0",
         "⚑": "1",
@@ -83,7 +113,7 @@ def normalize_text(text):
 
     text = text.translate(special_digits)
 
-    # PDF抽出時に混入するフォント参照文字列を除去
+    # PDF抽出時に混入するフォント参照文字列
     text = re.sub(r"/c\d{3}", "", text)
 
     return text
@@ -134,28 +164,119 @@ def split_page_blocks(text):
     return blocks
 
 
-def extract_finish_time(line):
-    line = normalize_all(line)
+def normalize_leading_prefix(line):
+    """
+    行頭の数字部分に限って、よくあるOCR誤認を補正する。
+    馬名など行の途中にある文字は変更しない。
+    """
 
-    match = re.search(r"(?<!\d)(\d{1,2}):(\d{2}\.\d)", line)
+    line = normalize_all(line).strip()
+
+    # 行頭の I / l は数字の1として扱う候補にする
+    line = re.sub(r"^[Il]", "1", line)
+
+    return line
+
+
+def parse_prefix(line):
+    """
+    枠番・馬番を抽出する。
+
+    1. 区切りありの数字を優先
+    2. 連結数字は成立する分割が1通りの場合のみ採用
+    3. 判断できない場合は番号を空欄にする
+    """
+
+    line = normalize_leading_prefix(line)
+
+    # 区切りがある場合
+    separated_patterns = [
+        r"^([1-8])\s+(1[0-8]|[1-9])(?=\s|[|])",
+        r"^([1-8])\|(1[0-8]|[1-9])(?=\s|[|])",
+        r"^([1-8])\s*\|\s*(1[0-8]|[1-9])(?=\s|[|])",
+    ]
+
+    for pattern in separated_patterns:
+        match = re.match(pattern, line)
+
+        if match:
+            return (
+                int(match.group(1)),
+                int(match.group(2)),
+                match.end(),
+                "confirmed"
+            )
+
+    # 行頭の数字列を取得
+    match = re.match(r"^(\d+)", line)
 
     if not match:
+        return "", "", 0, "unresolved"
+
+    number_text = match.group(1)
+
+    candidates = []
+
+    for split_position in range(1, len(number_text)):
+        frame_text = number_text[:split_position]
+        horse_text = number_text[split_position:]
+
+        frame = int(frame_text)
+        horse_number = int(horse_text)
+
+        if 1 <= frame <= 8 and 1 <= horse_number <= 18:
+            candidates.append((frame, horse_number))
+
+    candidates = list(dict.fromkeys(candidates))
+
+    if len(candidates) == 1:
+        frame, horse_number = candidates[0]
+
+        return (
+            frame,
+            horse_number,
+            match.end(),
+            "confirmed"
+        )
+
+    return "", "", match.end(), "unresolved"
+
+
+def extract_finish_time(line):
+    """
+    走破タイムを抽出する。
+
+    先頭に余計な数字が混ざった場合も、
+    0～5分台かつ秒が60未満の候補だけを採用する。
+    """
+
+    line = normalize_all(line)
+
+    pattern = re.compile(r"(\d{1,2}):(\d{2}\.\d)")
+    candidates = []
+
+    for match in pattern.finditer(line):
+        minutes = int(match.group(1))
+        seconds = float(match.group(2))
+
+        if not 0 <= minutes <= 5:
+            continue
+
+        if not 0 <= seconds < 60:
+            continue
+
+        # 直前が数字であっても、先頭数字混入の可能性があるため
+        # 妥当な時間候補として記録する
+        candidates.append({
+            "value": f"{minutes}:{match.group(2)}",
+            "position": match.start(),
+        })
+
+    if not candidates:
         return ""
 
-    minutes = match.group(1)
-    seconds = match.group(2)
-
-    # 余分な数字が先頭に混入した可能性がある場合は採用しない
-    if len(minutes) == 2 and int(minutes) > 5:
-        return ""
-
-    if int(minutes) > 5:
-        return ""
-
-    if float(seconds) >= 60:
-        return ""
-
-    return f"{int(minutes)}:{seconds}"
+    # 複数候補がある場合は、最初の妥当な候補を採用
+    return candidates[0]["value"]
 
 
 def time_to_seconds(value):
@@ -187,79 +308,17 @@ def extract_sex_age(line):
     return sex, age, f"{sex}{age}"
 
 
-def parse_prefix(line):
-    """
-    枠番・馬番を抽出する。
-
-    明確な区切りがある場合はそれを優先する。
-    数字が連結している場合は、成立する分割が
-    1通りの場合だけ採用する。
-
-    判断できない場合は馬番・枠番を空欄にする。
-    """
-
-    line = normalize_all(line).strip()
-
-    # 空白または | で区切られている場合
-    match = re.match(
-        r"^([1-8])(?:\s+|\|)(1[0-8]|[1-9])(?=\s|[|])",
-        line
-    )
-
-    if match:
-        return (
-            int(match.group(1)),
-            int(match.group(2)),
-            match.end(),
-            "confirmed"
-        )
-
-    # 数字が連結している場合
-    match = re.match(r"^(\d+)", line)
-
-    if not match:
-        return "", "", 0, "unresolved"
-
-    number_text = match.group(1)
-
-    candidates = []
-
-    for split_position in range(1, len(number_text)):
-        frame_text = number_text[:split_position]
-        horse_text = number_text[split_position:]
-
-        if not frame_text.isdigit() or not horse_text.isdigit():
-            continue
-
-        frame = int(frame_text)
-        horse_number = int(horse_text)
-
-        if 1 <= frame <= 8 and 1 <= horse_number <= 18:
-            candidates.append((frame, horse_number))
-
-    # 一意に決まる場合だけ採用
-    if len(candidates) == 1:
-        frame, horse_number = candidates[0]
-
-        return (
-            frame,
-            horse_number,
-            match.end(),
-            "confirmed"
-        )
-
-    # 馬名の抽出は続けられるよう数字部分の位置だけ返す
-    return "", "", match.end(), "unresolved"
-
-
 def clean_horse_name(name):
     name = name.strip()
 
     name = re.sub(r"^[\]\[|:;,.・\-]+", "", name)
-    name = re.sub(r"^[0O０〇]+(?=[ァ-ヶ一-龥])", "", name)
-    name = re.sub(r"^[IＩl1]+(?=[ァ-ヶ一-龥])", "", name)
+    name = re.sub(r"[|:;,.・\-]+$", "", name)
 
     name = re.sub(r"/c\d{3}", "", name)
+
+    # 馬名の前後に混入した余分な数字・記号を除く
+    name = re.sub(r"^[0O〇]+(?=[ァ-ヶ一-龥])", "", name)
+    name = re.sub(r"^[Il1]+(?=[ァ-ヶ一-龥])", "", name)
 
     return name.strip()
 
@@ -275,29 +334,44 @@ def extract_horse_name(line, prefix_end):
 
     rest = re.sub(r"^[|｜\s]+", "", rest)
 
-    # 性齢より前を馬名候補とする
+    # 馬名の終端候補を探す
+    boundaries = []
+
     sex_match = re.search(
-        r"(牡|牝|セ|騸)\s*[0-9０-９]",
+        r"(牡|牝|セ|騸)\s*[0-9]",
         rest
     )
 
     if sex_match:
-        rest = rest[:sex_match.start()]
-    else:
-        time_match = re.search(
-            r"\d{1,2}:\d{2}[.．]\d",
-            rest
-        )
+        boundaries.append(sex_match.start())
 
-        if time_match:
-            rest = rest[:time_match.start()]
+    time_match = re.search(
+        r"\d{1,2}:\d{2}\.\d",
+        rest
+    )
+
+    if time_match:
+        boundaries.append(time_match.start())
+
+    if boundaries:
+        rest = rest[:min(boundaries)]
+
+    # 余分な列情報を除去する
+    rest = rest.strip()
+
+    if not rest:
+        return ""
 
     tokens = rest.split()
 
     if not tokens:
         return ""
 
+    # OCR上の列区切りより前の文字列を馬名候補とする
     name = clean_horse_name(tokens[0])
+
+    if not name:
+        return ""
 
     if not re.search(r"[ァ-ヶ一-龥A-Za-z]", name):
         return ""
@@ -336,8 +410,21 @@ def is_excluded(line):
     )
 
 
+def is_non_horse_line(line):
+    return any(
+        keyword in line
+        for keyword in NON_HORSE_KEYWORDS
+    )
+
+
 def is_result_row(line):
-    normalized = normalize_all(line)
+    normalized = normalize_leading_prefix(line)
+
+    if not normalized:
+        return False
+
+    if is_non_horse_line(normalized):
+        return False
 
     frame, horse_number, prefix_end, prefix_status = parse_prefix(
         normalized
@@ -354,7 +441,6 @@ def is_result_row(line):
     sex, age, sex_age = extract_sex_age(normalized)
     finish_time = extract_finish_time(normalized)
 
-    # 馬別結果らしい情報がある行だけ採用
     return bool(
         sex_age
         or finish_time
@@ -363,7 +449,7 @@ def is_result_row(line):
 
 
 def parse_horse_row(line, page, side, race_number):
-    line = normalize_all(line).strip()
+    line = normalize_leading_prefix(line)
 
     frame, horse_number, prefix_end, prefix_status = parse_prefix(line)
 
@@ -389,9 +475,6 @@ def parse_horse_row(line, page, side, race_number):
     if not horse_number:
         missing.append("horse_number")
 
-    if not horse_name:
-        missing.append("horse_name")
-
     if not sex:
         missing.append("sex")
 
@@ -403,6 +486,10 @@ def parse_horse_row(line, page, side, race_number):
 
     if prefix_status != "confirmed":
         missing.append("prefix_unresolved")
+
+    # OCRで短すぎる馬名になった場合は要確認
+    if len(horse_name) <= 1:
+        missing.append("horse_name_suspicious")
 
     if excluded:
         result_status = "excluded"
@@ -438,11 +525,6 @@ def parse_horse_row(line, page, side, race_number):
 
 
 def validate_duplicate_horse_numbers(rows):
-    """
-    同じレース内で馬番が重複していたら、
-    該当行を要確認にする。
-    """
-
     number_counts = {}
 
     for row in rows:
@@ -463,31 +545,33 @@ def validate_duplicate_horse_numbers(rows):
     }
 
     for row in rows:
-        if row["horse_number"] in duplicated:
-            row["parse_status"] = "check_required"
-            row["finish"] = ""
+        if row["horse_number"] not in duplicated:
+            continue
 
-            missing = row["missing_fields"].split(";")
-            if "duplicate_horse_number" not in missing:
-                missing.append("duplicate_horse_number")
+        row["parse_status"] = "check_required"
+        row["finish"] = ""
 
-            row["missing_fields"] = ";".join(
-                item for item in missing if item
-            )
+        missing = row["missing_fields"].split(";")
+
+        if "duplicate_horse_number" not in missing:
+            missing.append("duplicate_horse_number")
+
+        row["missing_fields"] = ";".join(
+            item for item in missing if item
+        )
 
     return len(duplicated) == 0
 
 
 def assign_finish_order(rows):
     """
-    公式結果表の掲載順を着順候補とする。
+    着順は以下をすべて満たす場合だけ確定する。
 
-    ただし、
     ・馬番が重複していない
-    ・全出走馬のタイムが取得できている
-    ・掲載順とタイム順が一致している
+    ・全出走馬の走破タイムが取得できている
+    ・公式掲載順とタイム順が一致している
 
-    以上を満たす場合だけ着順を確定する。
+    条件を満たさない場合、着順は空欄のままにする。
     """
 
     active_rows = [
@@ -509,12 +593,10 @@ def assign_finish_order(rows):
     if any(value is None for value in times):
         return False
 
-    # 公式掲載順とタイム順が一致しているか確認
     for i in range(1, len(times)):
         if times[i] < times[i - 1]:
             return False
 
-    # 同タイムの場合は同着として同じ着順を付ける
     previous_time = None
     current_rank = 0
 
@@ -530,6 +612,26 @@ def assign_finish_order(rows):
         previous_time = current_time
 
     return True
+
+
+def write_csv(path, fieldnames, rows):
+    path.parent.mkdir(
+        parents=True,
+        exist_ok=True
+    )
+
+    with path.open(
+        "w",
+        encoding="utf-8-sig",
+        newline=""
+    ) as f:
+        writer = csv.DictWriter(
+            f,
+            fieldnames=fieldnames
+        )
+
+        writer.writeheader()
+        writer.writerows(rows)
 
 
 def main():
@@ -549,10 +651,11 @@ def main():
     if not blocks:
         raise ValueError(
             "ページ・左右の区切りが見つかりません。"
-            "OCRファイルに PAGE 1 LEFT などの見出しがあるか確認してください。"
+            "OCRファイルの見出しを確認してください。"
         )
 
     all_rows = []
+    review_rows = []
 
     total_races = 0
     excluded_races = 0
@@ -575,13 +678,33 @@ def main():
 
         race_rows = []
 
-        for line in block["text"].splitlines():
-            line = line.strip()
+        for line_number, original_line in enumerate(
+            block["text"].splitlines(),
+            start=1
+        ):
+            line = original_line.strip()
 
             if not line:
                 continue
 
+            if is_non_horse_line(line):
+                continue
+
             if not is_result_row(line):
+                # 数字で始まる行は、抽出漏れの可能性があるため
+                # 別ファイルに保存して後から確認できるようにする
+                normalized = normalize_leading_prefix(line)
+
+                if re.match(r"^[0-9Il]", normalized):
+                    review_rows.append({
+                        "page": page,
+                        "side": side,
+                        "race_number": race_number,
+                        "line_number": line_number,
+                        "review_reason": "馬行として判定できなかった数字始まりの行",
+                        "raw_line": normalized,
+                    })
+
                 continue
 
             row = parse_horse_row(
@@ -624,23 +747,17 @@ def main():
             f"要確認:{check_count}"
         )
 
-    OUTPUT_FILE.parent.mkdir(
-        parents=True,
-        exist_ok=True
+    write_csv(
+        OUTPUT_FILE,
+        FIELDNAMES,
+        all_rows
     )
 
-    with OUTPUT_FILE.open(
-        "w",
-        encoding="utf-8-sig",
-        newline=""
-    ) as f:
-        writer = csv.DictWriter(
-            f,
-            fieldnames=FIELDNAMES
-        )
-
-        writer.writeheader()
-        writer.writerows(all_rows)
+    write_csv(
+        REVIEW_FILE,
+        REVIEW_FIELDNAMES,
+        review_rows
+    )
 
     parsed_total = sum(
         row["parse_status"] == "parsed"
@@ -671,8 +788,10 @@ def main():
     print(f"競走除外馬: {excluded_total}")
     print(f"結果状態不明: {unknown_total}")
     print(f"要確認: {check_total}")
+    print(f"抽出漏れ確認候補: {len(review_rows)}")
     print("--------------------------------")
-    print(f"保存先: {OUTPUT_FILE}")
+    print(f"馬別データ: {OUTPUT_FILE}")
+    print(f"確認候補データ: {REVIEW_FILE}")
 
 
 if __name__ == "__main__":
