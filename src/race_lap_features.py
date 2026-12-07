@@ -5,7 +5,7 @@ import csv
 INPUT_FILE = Path("data/race_results/race_level_data.csv")
 OUTPUT_FILE = Path("data/race_results/race_lap_features.csv")
 
-VERSION = "2026-12-07-01"
+VERSION = "2026-12-07-02"
 
 
 def parse_laps(value):
@@ -13,20 +13,24 @@ def parse_laps(value):
         return []
 
     try:
-        return [float(x) for x in value.split("-")]
-    except ValueError:
+        laps = [float(x.strip()) for x in value.split("-")]
+    except (ValueError, TypeError):
         return []
 
+    if any(lap <= 0 for lap in laps):
+        return []
 
-def fmt(value):
+    return laps
+
+
+def format_value(value):
     if value is None:
         return ""
+
     return f"{value:.1f}"
 
 
 def calculate_features(row):
-    laps = parse_laps(row.get("laps", ""))
-
     result = {
         "first_3f": "",
         "last_3f": "",
@@ -46,23 +50,29 @@ def calculate_features(row):
         "feature_status": ""
     }
 
-    # 障害レースは分析対象外
+    # 障害レースは対象外
     if row.get("course_type") == "障害":
         result["feature_status"] = "分析対象外"
         return result
+
+    laps = parse_laps(row.get("laps", ""))
 
     if not laps:
         result["feature_status"] = "ラップ未取得"
         return result
 
+    # 距離・ラップ数の確認
     try:
-        distance = int(row["distance"])
-        expected_laps = int(row["expected_laps"])
-    except (ValueError, TypeError, KeyError):
+        distance = int(row.get("distance", ""))
+        expected_laps = int(row.get("expected_laps", ""))
+    except (ValueError, TypeError):
         result["feature_status"] = "距離情報不足"
         return result
 
-    # 基本的な品質確認
+    if distance <= 0 or distance % 200 != 0:
+        result["feature_status"] = "距離不正"
+        return result
+
     if len(laps) != expected_laps:
         result["feature_status"] = "ラップ数不一致"
         return result
@@ -71,10 +81,7 @@ def calculate_features(row):
         result["feature_status"] = "距離とラップ数不一致"
         return result
 
-    if any(lap <= 0 for lap in laps):
-        result["feature_status"] = "不正なラップ"
-        return result
-
+    # 元データの品質検査結果を確認
     if row.get("lap_count_check") != "一致":
         result["feature_status"] = "ラップ数検証未合格"
         return result
@@ -89,46 +96,54 @@ def calculate_features(row):
 
     n = len(laps)
 
-    # 前半・後半3F
+    # 前半3F・後半3F
     if n >= 6:
         first_3f = sum(laps[:3])
         last_3f = sum(laps[-3:])
 
-        result["first_3f"] = fmt(first_3f)
-        result["last_3f"] = fmt(last_3f)
+        result["first_3f"] = format_value(first_3f)
+        result["last_3f"] = format_value(last_3f)
 
-        # プラスなら後半の方が遅い
-        result["early_late_diff"] = fmt(
+        # 正の値なら後半の方が遅い
+        result["early_late_diff"] = format_value(
             last_3f - first_3f
         )
 
-    # 前半・後半4F
+    # 前半4F・後半4F
     if n >= 8:
-        result["first_4f"] = fmt(sum(laps[:4]))
-        result["last_4f"] = fmt(sum(laps[-4:]))
+        result["first_4f"] = format_value(
+            sum(laps[:4])
+        )
 
-    # 200mごとの最速・最低速
-    result["fastest_200m"] = fmt(min(laps))
-    result["slowest_200m"] = fmt(max(laps))
+        result["last_4f"] = format_value(
+            sum(laps[-4:])
+        )
 
-    # 連続600mの最速区間
+    # 200m区間の最速・最低速
+    result["fastest_200m"] = format_value(min(laps))
+    result["slowest_200m"] = format_value(max(laps))
+
+    # 連続600m区間
     if n >= 3:
-        rolling_600 = [
-            sum(laps[i:i + 3])
-            for i in range(n - 2)
-        ]
+        rolling_600 = []
+
+        for i in range(n - 2):
+            total = sum(laps[i:i + 3])
+            rolling_600.append(total)
 
         fastest_600 = min(rolling_600)
         fastest_index = rolling_600.index(fastest_600)
 
-        result["fastest_600m"] = fmt(fastest_600)
+        result["fastest_600m"] = format_value(
+            fastest_600
+        )
 
-        # 1始まりのラップ番号
+        # ラップ番号は1始まり
         result["fastest_600m_start_lap"] = (
             fastest_index + 1
         )
 
-        # スタートから何m地点で始まるか
+        # スタートからの距離
         result["fastest_600m_start_distance"] = (
             fastest_index * 200
         )
@@ -136,24 +151,31 @@ def calculate_features(row):
         first_600 = sum(laps[:3])
         final_600 = sum(laps[-3:])
 
-        result["first_600m"] = fmt(first_600)
-        result["final_600m"] = fmt(final_600)
-
-        result["final_600m_vs_fastest_600m"] = fmt(
-            final_600 - fastest_600
+        result["first_600m"] = format_value(
+            first_600
         )
 
-    # 区間変化
-    changes = [
-        round(laps[i + 1] - laps[i], 1)
-        for i in range(n - 1)
-    ]
+        result["final_600m"] = format_value(
+            final_600
+        )
+
+        result["final_600m_vs_fastest_600m"] = (
+            format_value(final_600 - fastest_600)
+        )
+
+    # 隣り合う200mラップの変化
+    changes = []
+
+    for i in range(len(laps) - 1):
+        changes.append(
+            round(laps[i + 1] - laps[i], 1)
+        )
 
     result["lap_changes"] = ";".join(
         f"{change:+.1f}" for change in changes
     )
 
-    # 次の200mが速くなった回数
+    # 次の区間が速くなった回数
     result["faster_transition_count"] = sum(
         1 for change in changes if change < 0
     )
@@ -181,13 +203,38 @@ def main():
         reader = csv.DictReader(f)
 
         if not reader.fieldnames:
-            raise ValueError("入力CSVにヘッダーがありません")
+            raise ValueError(
+                "入力CSVにヘッダーがありません"
+            )
+
+        required_columns = [
+            "race_number",
+            "distance",
+            "course_type",
+            "expected_laps",
+            "laps",
+            "lap_count_check",
+            "time_check",
+            "quality"
+        ]
+
+        missing = [
+            column for column in required_columns
+            if column not in reader.fieldnames
+        ]
+
+        if missing:
+            raise ValueError(
+                f"必要な列がありません: {missing}"
+            )
 
         rows = list(reader)
 
     output_rows = []
+
     success_count = 0
     excluded_count = 0
+    error_count = 0
 
     for row in rows:
         features = calculate_features(row)
@@ -207,14 +254,18 @@ def main():
 
         output_rows.append(output)
 
-        if features["feature_status"] == "作成成功":
+        status = features["feature_status"]
+
+        if status == "作成成功":
             success_count += 1
-        elif features["feature_status"] == "分析対象外":
+        elif status == "分析対象外":
             excluded_count += 1
+        else:
+            error_count += 1
 
         print(
             f"{row.get('race_number')}R "
-            f"特徴量: {features['feature_status']}"
+            f"特徴量作成: {status}"
         )
 
     fields = [
@@ -259,6 +310,7 @@ def main():
             f,
             fieldnames=fields
         )
+
         writer.writeheader()
         writer.writerows(output_rows)
 
@@ -266,6 +318,7 @@ def main():
     print(f"全レース数: {len(rows)}")
     print(f"特徴量作成成功: {success_count}")
     print(f"分析対象外: {excluded_count}")
+    print(f"要確認・エラー: {error_count}")
     print(f"保存先: {OUTPUT_FILE}")
     print("================================")
 
